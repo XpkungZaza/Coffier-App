@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "pid": 29488,
+  "transport": "streamable-http",
+  "url": "http://127.0.0.1:62673/mcp",
+  "sessionToken": "72c8e00646ccdae0331b2086da6ac26e03bb1ad153db593e86706c389eb0d245",
+  "workspaceFolders": [
+    "c:\\Users\\thana\\Desktop\\Dev-work\\ICOA"
+  ],
+  "createdAt": "2026-12-16T11:05:39.666Z"
+}

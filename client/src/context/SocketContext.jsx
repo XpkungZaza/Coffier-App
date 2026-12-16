@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { io } from 'socket.io-client';
+import { supabase } from '../services/supabaseClient';
 import { useAuth } from './AuthContext';
 import {
   playReadySound,
@@ -11,111 +11,86 @@ import confetti from 'canvas-confetti';
 
 const SocketContext = createContext();
 
-const SOCKET_URL = import.meta.env.VITE_API_URL || window.location.origin;
-
 export const SocketProvider = ({ children }) => {
   const { user } = useAuth();
-  const [socket, setSocket] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
   const [activeShopId, setActiveShopId] = useState(null);
 
   useEffect(() => {
-    // ขออนุญาตส่งการแจ้งเตือนบนเบราว์เซอร์
     requestNotificationPermission();
-
-    const socketInstance = io(SOCKET_URL, {
-      transports: ['websocket', 'polling'],
-      timeout: 4000,
-      reconnectionAttempts: 3,
-      autoConnect: true,
-    });
-
-    setSocket(socketInstance);
-
-    return () => {
-      socketInstance.disconnect();
-    };
   }, []);
 
   useEffect(() => {
-    if (!socket || !user) return;
+    if (!user) return;
 
-    // ลูกค้าเข้าร่วมห้องส่วนตัว
-    socket.emit('join_user', user._id);
+    // เชื่อมต่อ Supabase Realtime เพื่อฟังการเปลี่ยนแปลงของตาราง orders แบบเรียลไทม์
+    const channel = supabase
+      .channel('coffeecup-orders-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'orders' },
+        (payload) => {
+          const newOrder = payload.new;
+          if (user.role === 'shop_owner' && (!activeShopId || newOrder.shop_id === activeShopId)) {
+            playNewOrderSound();
+            showBrowserNotification('🔔 มีออเดอร์ใหม่เข้ามา!', {
+              body: `ออเดอร์ #${newOrder.order_number} ยอดรวม ฿${newOrder.total_price}`,
+            });
+            setToastMessage({
+              title: 'ออเดอร์ใหม่เข้ามา!',
+              message: `ออเดอร์ #${newOrder.order_number} ยอดรวม ฿${newOrder.total_price}`,
+              type: 'shop_alert',
+            });
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'orders' },
+        (payload) => {
+          const updated = payload.new;
+          if (updated.user_id === user._id) {
+            let text = `ออเดอร์ #${updated.order_number} สถานะเปลี่ยนเป็น: ${updated.status}`;
+            if (updated.status === 'in_progress') {
+              text = `☕ บาริสต้ากำลังชงเครื่องดื่ม #${updated.order_number}`;
+            } else if (updated.status === 'ready') {
+              text = `🎉 กาแฟของคุณพร้อมรับแล้ว! (ออเดอร์ #${updated.order_number})`;
+              playReadySound();
+              try {
+                confetti({ particleCount: 60, spread: 70, origin: { y: 0.6 } });
+              } catch {}
+              showBrowserNotification('กาแฟของคุณพร้อมรับแล้ว! ☕', {
+                body: `ออเดอร์ #${updated.order_number} ทำเสร็จแล้ว สามารถไปรับที่ร้านได้เลย`,
+              });
+            } else if (updated.status === 'completed') {
+              text = `✅ รับเครื่องดื่ม #${updated.order_number} เรียบร้อยแล้ว`;
+            }
 
-    // หากเป็นเจ้าของร้านและมีร้านค้า ให้เข้าร่วมห้องร้านค้า
-    if (user.role === 'shop_owner' && activeShopId) {
-      socket.emit('join_shop', activeShopId);
-    }
-
-    // ฟังก์ชันจัดการเมื่อสถานะออเดอร์เปลี่ยน
-    const handleStatusUpdate = (order) => {
-      console.log('[Socket Event] Order Status Updated:', order);
-      let text = `ออเดอร์ #${order.orderNumber} สถานะเปลี่ยนเป็น: ${order.status}`;
-
-      if (order.status === 'in_progress') {
-        text = `☕ บาริสต้ากำลังชงเครื่องดื่ม #${order.orderNumber}`;
-      } else if (order.status === 'ready') {
-        text = `🎉 กาแฟของคุณพร้อมรับแล้ว! (ออเดอร์ #${order.orderNumber})`;
-        playReadySound();
-        try {
-          confetti({
-            particleCount: 60,
-            spread: 70,
-            origin: { y: 0.6 },
-          });
-        } catch {}
-        showBrowserNotification('กาแฟของคุณพร้อมรับแล้ว! ☕', {
-          body: `ออเดอร์ #${order.orderNumber} ทำเสร็จแล้ว สามารถไปรับที่ร้านได้เลย`,
-        });
-      } else if (order.status === 'completed') {
-        text = `✅ รับเครื่องดื่ม #${order.orderNumber} เรียบร้อยแล้ว`;
-      }
-
-      setToastMessage({
-        title: 'อัปเดตออเดอร์',
-        message: text,
-        type: order.status === 'ready' ? 'success' : 'info',
-      });
-    };
-
-    // ฟังก์ชันจัดการเมื่อมีออเดอร์ใหม่เข้ามา (สำหรับร้านค้า)
-    const handleNewOrder = ({ order, message }) => {
-      console.log('[Socket Event] New Order for Shop:', order);
-      playNewOrderSound();
-      showBrowserNotification('🔔 มีออเดอร์ใหม่เข้ามา!', {
-        body: `ออเดอร์ #${order.orderNumber} ยอดรวม ฿${order.totalPrice}`,
-      });
-      setToastMessage({
-        title: 'ออเดอร์ใหม่เข้ามา!',
-        message: `ออเดอร์ #${order.orderNumber} ยอดรวม ฿${order.totalPrice}`,
-        type: 'shop_alert',
-      });
-    };
-
-    socket.on('order_status_updated', handleStatusUpdate);
-    socket.on('new_order', handleNewOrder);
+            setToastMessage({
+              title: 'อัปเดตออเดอร์',
+              message: text,
+              type: updated.status === 'ready' ? 'success' : 'info',
+            });
+          }
+        }
+      )
+      .subscribe();
 
     return () => {
-      socket.off('order_status_updated', handleStatusUpdate);
-      socket.off('new_order', handleNewOrder);
+      supabase.removeChannel(channel);
     };
-  }, [socket, user, activeShopId]);
+  }, [user, activeShopId]);
 
-  // ตั้งเวลาปิด Toast อัตโนมัติ
   useEffect(() => {
     if (toastMessage) {
-      const timer = setTimeout(() => {
-        setToastMessage(null);
-      }, 5000);
+      const timer = setTimeout(() => setToastMessage(null), 5000);
       return () => clearTimeout(timer);
     }
   }, [toastMessage]);
 
   return (
-    <SocketContext.Provider value={{ socket, setActiveShopId }}>
+    <SocketContext.Provider value={{ socket: null, setActiveShopId }}>
       {children}
-      {/* Realtime Toast Banner */}
       {toastMessage && (
         <div className="fixed top-4 right-4 z-50 max-w-sm w-full p-4 rounded-2xl shadow-float border transition-all transform animate-bounce bg-white/95 backdrop-blur-md border-coffee-400">
           <div className="flex items-start justify-between">
