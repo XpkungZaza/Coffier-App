@@ -23,6 +23,9 @@ pnpm-debug.log*
 # Vercel
 .vercel
 
+# Local editor extension sessions (มี session token ห้ามขึ้น Git)
+.firebridge/
+
 # Editor & OS files
 .DS_Store
 Thumbs.db
